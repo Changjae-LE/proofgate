@@ -58,3 +58,8 @@ temp/
 
 # Midnight wallet sync state (per-network serialized wallet state cache)
 .midnight-wallet-state/
+
+# Gitleaks scan reports (contain raw secret values; written transiently by
+# src/scanner.ts and deleted immediately after use — ignored here as a
+# second layer of defense)
+.gitleaks-tmp/

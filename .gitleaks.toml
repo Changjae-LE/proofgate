@@ -1,0 +1,17 @@
+# Project-local Gitleaks config for ProofGate.
+#
+# `useDefault = true` inherits Gitleaks' entire built-in ruleset (real scans
+# of real code still get full default coverage). The one rule added below
+# detects only a synthetic, ProofGate-specific marker string used in
+# fixtures/leaky/ — it is not shaped like any real vendor credential (no
+# AWS/GCP/GitHub/etc. prefix or format), so it cannot resemble, and cannot
+# trigger, GitHub push protection or any other vendor secret scanner.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "proofgate-synthetic-test-marker"
+description = "ProofGate synthetic test marker (fixture-only; not a real secret; matches no real credential format)"
+regex = '''PROOFGATE_SYNTHETIC_TEST_MARKER_[A-Za-z0-9]{16,}'''
+tags = ["proofgate", "test-fixture", "synthetic"]

@@ -17,6 +17,7 @@ import { NodeZkConfigProvider } from '@midnight-ntwrk/midnight-js-node-zk-config
 import { resolveNetwork, getOrCreateWallet, formatWalletBackupNotice, getDeployment } from './network';
 import { createWallet, persistWalletState, unshieldedToken, type WalletContext } from './wallet';
 import { witnesses, createProofGatePrivateState } from './witnesses';
+import { scanForSecrets } from './scanner';
 import { CompiledContract } from '@midnight-ntwrk/midnight-js-protocol/compact-js';
 
 // Enable WebSocket for GraphQL subscriptions
@@ -179,8 +180,13 @@ async function main() {
 
       switch (choice.trim()) {
         case '1': {
-          const raw = await rl.question('  Secrets found by scan (private input, never sent on-chain): ');
-          const secretsFound = BigInt(raw.trim() || '0');
+          const targetDir = (await rl.question('  Directory to scan (default: .): ')).trim() || '.';
+
+          console.log('\n  Running private security policy check...');
+          const { count } = await scanForSecrets(targetDir);
+          const secretsFound = BigInt(count);
+          // The finding count is never logged — it is used only as the
+          // private input to the Compact witness below, and stays local.
 
           // Set the private input the secretsFound witness will read. This
           // stays local — it is never included in the transaction the
@@ -188,16 +194,13 @@ async function main() {
           providers.privateStateProvider.setContractAddress(deployment.address);
           await providers.privateStateProvider.set(PRIVATE_STATE_ID, createProofGatePrivateState(secretsFound));
 
-          console.log('\n  Proving policy (secretsFound == 0)... this may take 30-60 seconds...');
           try {
             const tx = await deployed.callTx.checkPolicy();
-            console.log(`\n  ✅ Policy passed — proof accepted, secretsFound was never revealed on-chain.`);
+            console.log(`\n  ✅ Security policy passed.`);
             console.log(`  Transaction ID: ${tx.public.txId}`);
             console.log(`  Block height: ${tx.public.blockHeight}\n`);
-          } catch (error) {
-            console.error('\n  ❌ Policy failed (assert rejected the proof — no transaction was produced):');
-            console.error('    ', error instanceof Error ? error.message : error);
-            console.log('');
+          } catch {
+            console.log('\n  ❌ Security policy failed.\n');
           }
           break;
         }
