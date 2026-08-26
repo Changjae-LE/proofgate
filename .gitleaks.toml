@@ -15,3 +15,18 @@ id = "proofgate-synthetic-test-marker"
 description = "ProofGate synthetic test marker (fixture-only; not a real secret; matches no real credential format)"
 regex = '''PROOFGATE_SYNTHETIC_TEST_MARKER_[A-Za-z0-9]{16,}'''
 tags = ["proofgate", "test-fixture", "synthetic"]
+
+# Gitleaks' `--no-git` (plain directory) scan mode does NOT read this
+# project's .gitignore — verified empirically: node_modules/ and .git/ are
+# skipped only because Gitleaks hardcodes those as default-ignored
+# directories, but contracts/managed/ (compiled ZK artifacts: proving/
+# verifying keys, zkir) and .gitleaks-tmp/ (this project's own transient
+# report directory) are NOT skipped by default and were confirmed to be
+# scanned. Both are generated/temporary, not source, so they are excluded
+# here explicitly. This does not exclude any real source directory (src/,
+# contracts/*.compact, scripts/, fixtures/) — those remain fully scanned.
+[allowlist]
+paths = [
+  '''^contracts/managed/''',
+  '''^\.gitleaks-tmp/''',
+]
