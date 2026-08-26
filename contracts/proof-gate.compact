@@ -1,0 +1,19 @@
+pragma language_version >= 0.23;
+
+import CompactStandardLibrary;
+
+// Private input: number of secrets found by an off-chain security scan
+// (e.g. Gitleaks). Supplied locally by the prover via a witness — never
+// submitted as a transaction argument.
+witness secretsFound(): Uint<16>;
+
+// Public ledger state: records only that the policy check passed.
+// secretsFound itself never appears here.
+export ledger policyPassed: Boolean;
+
+// Security policy: secretsFound == 0. Proving this circuit succeeds proves
+// the policy held, without revealing how many (or which) secrets existed.
+export circuit checkPolicy(): [] {
+    assert(secretsFound() == 0, "policy failed: secrets found");
+    policyPassed = true;
+}
