@@ -1,3 +1,5 @@
+[![ProofGate](https://github.com/Changjae-LE/proofgate/actions/workflows/proofgate.yml/badge.svg)](https://github.com/Changjae-LE/proofgate/actions/workflows/proofgate.yml)
+
 # ProofGate
 
 A privacy-preserving CI/CD security gate on Midnight. A security scan
