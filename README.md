@@ -3,10 +3,12 @@
 # ProofGate
 
 A privacy-preserving CI/CD security gate on Midnight. A security scan
-(Gitleaks) runs against a repository; the **number of secrets found** stays
-private the entire time. A Compact zero-knowledge circuit proves the policy
-`secretsFound == 0` held — the proof (or its absence) is what gates CI,
-never the count itself.
+(Gitleaks) runs against a repository while the number of secrets found
+remains private. A Compact circuit enforces the policy secretsFound == 0.
+
+The CI workflow evaluates this policy locally to PASS or BLOCK a build,
+while an optional live flow generates a real zero-knowledge proof and
+submits it to Midnight Preprod without revealing the secret count.
 
 ## Two separate flows
 
