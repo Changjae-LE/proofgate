@@ -1,210 +1,207 @@
-# midnight-hello
+# ProofGate
 
-A Midnight Network smart contract scaffolded with create-mn-app.
+A privacy-preserving CI/CD security gate on Midnight. A security scan
+(Gitleaks) runs against a repository; the **number of secrets found** stays
+private the entire time. A Compact zero-knowledge circuit proves the policy
+`secretsFound == 0` held — the proof (or its absence) is what gates CI,
+never the count itself.
+
+## Two separate flows
+
+ProofGate has **two distinct, separately-invoked paths**. They share the
+same scanner and the same contract, but they are not the same thing, and
+one does not imply the other:
+
+### 1. CI gate — what actually runs on every PR/push
+
+```mermaid
+flowchart LR
+    A["Source code (PR / push)"] --> B["Gitleaks scan"]
+    B --> C["secretsFound count<br/>(PRIVATE, local only)"]
+    C --> D["Compact witness"]
+    D --> E["checkPolicy circuit<br/>executed locally<br/>assert secretsFound == 0"]
+    E -->|assert holds| F["PASS<br/>job exits 0"]
+    E -->|assert fails| G["BLOCK<br/>job exits 1, CI fails"]
+```
+
+This is `.github/workflows/proofgate.yml`, running `scripts/check-policy.ts`.
+It executes the compiled circuit **locally** via `@midnight-ntwrk/compact-runtime`
+— no proof server, no deployed contract, no transaction, no network at all.
+This is intentional, not a shortcut taken carelessly: if the `assert` fails
+locally, no valid ZK proof could ever be generated for that input either, so
+the local result is decision-equivalent to a real proof for gating purposes.
+
+**The current GitHub Actions workflow does not submit a Preprod transaction
+and does not invoke the live proof flow below.** A passing CI gate is the
+signal a real deployment pipeline would gate a `deploy` step on — wiring
+that up is a natural next step, not something this repo does today.
+
+### 2. Optional live ZK proof demo — real proof, real transaction
+
+```mermaid
+flowchart LR
+    A2["fixtures/clean or fixtures/leaky"] --> B2["Gitleaks scan"]
+    B2 --> C2["secretsFound count<br/>(PRIVATE, local only)"]
+    C2 --> D2["Compact witness"]
+    D2 --> E2["Deployed ProofGate contract"]
+    E2 --> F2["Proof server<br/>real ZK proof"]
+    F2 --> G2["Midnight transaction"]
+    G2 --> H2[("Midnight ledger")]
+    H2 --> I2["policyPassed = true<br/>(PUBLIC)"]
+```
+
+This is `scripts/check-policy-live.ts`, run manually (`npm run
+proofgate:check:live`) against an already-deployed contract — local devnet
+or Preprod. It reconnects to the real contract, requests a real proof from
+the real proof server, and (on PASS) submits a real transaction, then reads
+`policyPassed` back from public chain state to confirm it. This is a
+demonstration of the full pipeline, deliberately kept separate from CI
+because it's slower and network-dependent.
+
+## Privacy model — exactly what's private, exactly what's public
+
+| | Private (never leaves the local machine / never on-chain) | Public (on-chain / in CI logs) |
+|---|---|---|
+| The count | `secretsFound` — the number of Gitleaks findings | — |
+| The findings | File paths, matched secret values, rule IDs | — |
+| The Gitleaks JSON report | Written to a gitignored temp path, deleted immediately after use | — |
+| The circuit's private input | Read locally by the `secretsFound` witness | — |
+| The policy result | — | `policyPassed: boolean` (the only ledger field) |
+| The gate outcome | — | CI job exit code (0 or 1); the live demo's transaction success/failure |
+| Chain metadata | — | contract address, transaction ID, block height |
+
+Mechanically: `assert(secretsFound() == 0, ...)` is a ZK constraint, not a
+disclosure — it doesn't require Compact's `disclose()`, and it doesn't
+appear in the public transcript. This was verified directly (not assumed):
+compiling a variant that *does* write the witness value to the ledger is
+rejected by the compiler's disclosure checker, proving the checker is
+active; the clean compile of the real circuit is a real signal. A local
+run's raw `publicTranscript` was inspected byte-for-byte and contains only
+the boolean write — never the count. The one inherent, expected leak: a
+*passing* proof publicly demonstrates `secretsFound == 0` occurred (one
+bit) — that's the entire point of the gate, not a defect.
+
+## Demo
+
+```bash
+npm run demo            # CI-gate only: clean -> PASS, leaky -> BLOCK. Fast, no network.
+npm run demo -- --live  # also runs the real proof demo against Preprod (needs a funded wallet)
+```
+
+`scripts/demo.ts` is pure orchestration — it narrates and shells out to
+`scripts/check-policy.ts` / `scripts/check-policy-live.ts`, which are
+already the only things that ever touch the scan result. It never prints
+the finding count, finding contents, wallet state, or mnemonic.
+
+## Live Preprod demo evidence
+
+From a real, already-completed run (kept here as public demo evidence —
+none of this is sensitive: contract addresses and transaction IDs are
+public by design):
+
+| | Value |
+|---|---|
+| Network | Preprod |
+| Contract address | `b9179102c13dfc210cec72f0e10764550079d1b2a213433a2ae94e2ba8a76ba9` |
+| Successful PASS transaction ID | `002a059811c4a78effdc190f5415c4582f6e9a584c4418000c8afbdd2763fc641b` |
+| Public `policyPassed` after that transaction | `true` |
+
+## Fixtures
+
+- `fixtures/clean/` — no secrets. Expected: `secretsFound == 0` → PASS.
+- `fixtures/leaky/` — contains a single synthetic marker matched only by a
+  project-local Gitleaks rule (`.gitleaks.toml`), not shaped like any real
+  vendor credential (no AWS/GCP/GitHub/SSH-key format). Expected: BLOCK.
 
 ## Quick start
 
-Requirements: Node 22, Docker (with Compose v2), and the Compact compiler at the version pinned in `.compact-version` at the create-mn-app repo root (the version this project was scaffolded against).
+Requirements: Node 22, Docker (with Compose v2), the Compact compiler
+(pinned to 0.31.1 for this project — see below), and `gitleaks` on `PATH`.
 
 ```bash
 npm install
-npm run setup
-npm run test:e2e
+npm run setup          # start local devnet, compile, deploy
+npm run demo           # clean -> PASS, leaky -> BLOCK (CI-gate check)
+npm run test:e2e       # smoke + read-back check against the deployed contract
 ```
 
-`npm run setup` runs end-to-end with no prompts:
+## Contract
 
-1. `docker compose up -d --wait` — starts a local Midnight devnet (node, indexer, proof-server) and blocks until all three pass their healthchecks.
-2. `npm run compile` — compiles `contracts/hello-world.compact` to `contracts/managed/hello-world/`.
-3. `npm run deploy` — derives the genesis-seed wallet (NIGHT pre-minted), registers UTXOs for DUST generation, deploys the contract, writes `.midnight-state.json`.
+`contracts/proof-gate.compact` — small by design:
 
-`npm run test:e2e` reconnects to the deployed contract and reads its ledger state. Exits 0 if the contract is live and indexable.
-
-## Local devnet
-
-The project ships its own devnet via `docker-compose.yml`:
-
-| Service        | Port | Purpose                                         |
-| -------------- | ---- | ----------------------------------------------- |
-| `node`         | 9944 | Midnight node, `dev` chain preset               |
-| `indexer`      | 8088 | GraphQL indexer for chain state                 |
-| `proof-server` | 6300 | Generates ZK proofs for contract transactions   |
-
-State lives in container-managed volumes. Tear everything down with:
-
-```bash
-docker compose down -v
+```compact
+witness secretsFound(): Uint<16>;
+export ledger policyPassed: Boolean;
+export circuit checkPolicy(): [] {
+    assert(secretsFound() == 0, "policy failed: secrets found");
+    policyPassed = true;
+}
 ```
-
-That removes all containers, networks, and volumes. The next `npm run setup` starts from a clean slate.
-
-## ⚠️ LOCAL DEVNET ONLY
-
-The deploy script uses a well-known genesis seed (`0000…0001`) so the
-pre-minted NIGHT in the `dev` chain preset is immediately available. **Do
-not use this seed against Preprod, mainnet, or any environment that
-handles real value** — anyone running this devnet has full access to
-funds at this seed.
-
-## Networks
-
-This DApp supports three networks:
-
-| Network | When to use | Default? |
-|---|---|---|
-| `undeployed` | Local devnet bundled in `docker-compose.yml`. Genesis seed is hardcoded; no funding needed. | yes |
-| `preview` | Public preview testnet. Faucet at `https://midnight-tmnight-preview.nethermind.dev`. |  |
-| `preprod` | Public preprod testnet. Faucet at `https://midnight-tmnight-preprod.nethermind.dev`. |  |
-
-The active network is **sticky**: whichever network you last interacted
-with stays active until you switch. Any command run with `--network <name>`
-also sets that network active for subsequent commands. The default on a
-fresh project is `undeployed` (local devnet).
-
-```sh
-npm run setup -- --network preview   # runs on preview AND makes it active
-npm run cli                          # still uses preview
-npm run check-balance                # still uses preview
-```
-
-You can also switch without running anything else:
-
-```sh
-npm run network preview         # active network is now preview
-npm run network                 # prints current active network
-npm run network undeployed      # switch back to local devnet
-```
-
-### How wallets work across networks
-
-- `undeployed` uses a hardcoded genesis seed. Local devnet pre-funds it.
-- `preview` and `preprod` generate a fresh wallet on first use: a 24-word
-  BIP-39 recovery phrase (printed once) plus its derived seed, both stored
-  in `.midnight-state.json` (gitignored). The wallet survives switching
-  networks — switch back later and your funded wallet returns.
-- **Back up your recovery phrase** if you fund a public-network wallet you
-  care about. It is printed when the wallet is created and kept in
-  `.midnight-state.json` under `wallets.<network>.mnemonic`. Anyone holding
-  the phrase controls the wallet.
-- Wallets created before mnemonic support keep working from their stored
-  `seed`; they just have no phrase to import into Lace.
-
-### Using the same wallet as Lace
-
-Seeds are derived with the standard BIP-39 `mnemonicToSeed` step — the same
-convention Lace uses — so identity is portable in both directions:
-
-- **Bring your Lace wallet here**: pass your recovery phrase via the
-  `MIDNIGHT_WALLET_MNEMONIC` env var — the derived addresses match Lace.
-  To keep the phrase out of your shell history, enter it with a hidden
-  prompt instead of typing it inline:
-
-  ```bash
-  read -s MIDNIGHT_WALLET_MNEMONIC && export MIDNIGHT_WALLET_MNEMONIC
-  npm run deploy
-  ```
-- **Take a scaffold wallet to Lace**: restore Lace from the 24-word phrase
-  in `.midnight-state.json`.
-
-### Funding a public-network wallet
-
-On the first run with `--network preview` (or `preprod`):
-
-1. `setup` will print your wallet address and the faucet URL.
-2. Open the faucet URL, paste the address, request tNIGHT.
-3. `setup` polls the wallet balance every 10 s and continues automatically
-   once funds arrive.
-4. The default poll budget is 10 minutes. Override with
-   `MIDNIGHT_FAUCET_TIMEOUT_MS=1800000` (30 min) for unattended runs.
-
-If the faucet is slow or the script times out, your seed is preserved.
-Re-run `npm run setup -- --network preview` once the funds land.
-
-### Environment overrides
-
-These env vars override the active network's config (no per-network
-suffix — they apply to whichever network is active for the run):
-
-| Variable | Effect |
-|---|---|
-| `MIDNIGHT_WALLET_SEED` | Use this hex seed (32-128 hex chars; a Lace-compatible BIP-39 seed is 128) instead of generating/persisting one. Useful for CI with a pre-funded wallet. |
-| `MIDNIGHT_WALLET_MNEMONIC` | Use this BIP-39 recovery phrase instead of generating a wallet — e.g. your Lace phrase, for the same addresses as Lace. Not persisted. Set only one of seed/mnemonic. |
-| `MIDNIGHT_INDEXER_URL` | Override the indexer GraphQL URL. |
-| `MIDNIGHT_INDEXER_WS_URL` | Override the indexer WS URL. |
-| `MIDNIGHT_NODE_URL` | Override the node RPC URL. |
-| `MIDNIGHT_FAUCET_URL` | Override the faucet URL printed during setup. |
-| `MIDNIGHT_PROOF_SERVER_URL` | Override the proof server URL — set to a public proof server (e.g. `https://lace-proof-pub.preview.midnight.network`) to skip running one locally. |
-| `MIDNIGHT_FAUCET_TIMEOUT_MS` | Faucet poll budget in milliseconds (default 600000 = 10 min). |
-
-By default all networks use the **local** proof server. Public proof
-servers exist (see the env override above) but the local default keeps
-your witness data on your machine and avoids depending on a remote
-service for the deploy hot path.
-
-### Switching back to local devnet
-
-```sh
-npm run network undeployed     # or: npm run setup -- --network undeployed
-```
-
-Your preview/preprod wallet seeds and deploy addresses stay in
-`.midnight-state.json`. Switch back later, and they're still there.
-
-### Wallet sync cache
-
-After each `deploy`, `cli`, or `check-balance` run, the scripts serialize the
-wallet's synced state to `.midnight-wallet-state/<network>/` (gitignored).
-The next run on the same network restores from that snapshot and only catches
-up to the latest block instead of replaying from genesis — meaningful on
-`preview` / `preprod` where a from-seed sync takes minutes.
-
-If the cache is stale or corrupt (e.g. after an SDK upgrade with an
-incompatible state format) the wallet falls back to a fresh from-seed sync
-with a one-line warning. `npm run clean` removes the cache along with other
-generated state.
 
 ## Available scripts
 
-| Script                  | Description                                                    |
-| ----------------------- | -------------------------------------------------------------- |
-| `npm run setup`         | One-shot: start devnet, compile, deploy.                       |
-| `npm run compile`       | Compile the Compact contract.                                  |
-| `npm run deploy`        | Deploy the compiled contract (requires devnet up + compiled).  |
-| `npm run cli`           | Interactive CLI to call circuits on the deployed contract.     |
-| `npm run check-balance` | Print the genesis-seed wallet's NIGHT and DUST balances.       |
-| `npm run test:e2e`      | Smoke + read-back check against the deployed contract.         |
-| `npm run clean`         | Remove `contracts/managed/`, `.midnight-state.json`, and `.midnight-wallet-state/`. |
+| Script | Description |
+|---|---|
+| `npm run setup` | One-shot: start devnet, compile, deploy. |
+| `npm run compile` | Compile the Compact contract. |
+| `npm run deploy` | Deploy the compiled contract. |
+| `npm run cli` | Interactive CLI: run a real policy check, read `policyPassed`, check balance. |
+| `npm run demo` | Narrated CI-gate demo (clean -> PASS, leaky -> BLOCK). Add `-- --live` for the real proof demo. |
+| `npm run proofgate:check` | The CI gate itself — local circuit execution, no network. What GitHub Actions runs. |
+| `npm run proofgate:check:live` | Real proof + real transaction against an already-deployed contract. |
+| `npm run check-balance` | Print the active wallet's NIGHT and DUST balances. |
+| `npm run test:e2e` | Smoke + read-back check against the deployed contract. |
+| `npm run clean` | Remove `contracts/managed/`, `.midnight-state.json`, and wallet/state caches. |
 | `npm run proof-server:start` / `:stop` | Compose lifecycle for just the proof-server service. |
+
+## Networks
+
+Supports `undeployed` (local devnet, genesis-seed wallet, default),
+`preview`, and `preprod` (public testnets, mnemonic-based wallets stored in
+`.midnight-state.json`, gitignored). The active network is sticky — set
+with `--network <name>` or `npm run network <name>`.
+
+```sh
+npm run deploy -- --network preprod
+npm run proofgate:check:live -- --network preprod --source fixtures/clean
+```
+
+Public-network wallets fund via faucet (see the faucet URL printed on
+first use); `MIDNIGHT_FAUCET_TIMEOUT_MS` overrides the poll budget.
+`npm run network undeployed` switches back to local devnet at any time.
+
+## Compact compiler version
+
+This project is pinned to compiler **0.31.1** (`pragma language_version >=
+0.23;`), matching the `@midnight-ntwrk/compact-runtime` version (0.16.0)
+declared in `package.json`. To install/select it:
+
+```bash
+compact update 0.31.1
+```
 
 ## Project structure
 
 ```
-midnight-hello/
+proofgate-practice/
 ├── contracts/
-│   └── hello-world.compact     # Compact source
+│   └── proof-gate.compact         # the policy contract
+├── fixtures/
+│   ├── clean/                     # 0 findings -> PASS
+│   └── leaky/                     # synthetic marker -> BLOCK
 ├── scripts/
-│   └── e2e-check.ts            # smoke + read-back
+│   ├── check-policy.ts            # CI gate: local circuit execution
+│   ├── check-policy-live.ts       # real proof + real transaction
+│   ├── demo.ts                    # narrates the two flows above
+│   └── e2e-check.ts               # smoke + read-back
 ├── src/
-│   ├── network.ts              # network selection + state file management
-│   ├── wallet.ts               # wallet construction + sync-state cache
-│   ├── setup.ts                # orchestrator for `npm run setup`
-│   ├── deploy.ts               # deploy the contract
-│   ├── cli.ts                  # interact with deployed contract
-│   └── check-balance.ts        # NIGHT / DUST balance
-├── docker-compose.yml          # node + indexer + proof-server
-├── .midnight-state.json        # written by deploy (gitignored)
-├── .midnight-wallet-state/     # serialized sync state per network (gitignored)
-├── package.json
-└── tsconfig.json
-```
-
-## Compact compiler version
-
-`.compact-version` at the create-mn-app repo root pinned the compiler
-version this project was scaffolded against. To upgrade your local
-compiler to that version:
-
-```bash
-compact update <version>
-compact use <version>
+│   ├── network.ts                 # network selection + state file management
+│   ├── wallet.ts                  # wallet construction + sync-state cache
+│   ├── scanner.ts                 # Gitleaks wrapper — returns a count, nothing else
+│   ├── witnesses.ts                # secretsFound witness + private-state shape
+│   ├── setup.ts / deploy.ts / cli.ts / check-balance.ts
+├── .github/workflows/proofgate.yml # CI gate — see "Two separate flows" above
+├── .gitleaks.toml                  # default rules + one synthetic-marker rule
+├── docker-compose.yml               # node + indexer + proof-server (local devnet)
+└── package.json
 ```
