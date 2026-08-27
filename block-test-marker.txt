@@ -1,0 +1,6 @@
+This file contains a synthetic marker used only to exercise ProofGate's
+BLOCK path. It is not, and does not resemble, any real credential format
+(AWS, GCP, GitHub, or otherwise) — it exists solely to match the
+project-local Gitleaks rule defined in .gitleaks.toml.
+
+PROOFGATE_SYNTHETIC_TEST_MARKER_0123456789ABCDEF
